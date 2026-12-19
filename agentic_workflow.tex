@@ -1,0 +1,596 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{times}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage{booktabs}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\reportauthors}{YanZhang Wang}
+\newcommand{\reportdate}{December 2026}
+
+\title{Optimization of Scheduling on Agentic Workflow Systems:\\
+A Strategy-Level and Orchestration-Level Evaluation\\
+on a Tool-Integrated Agent Harness}
+\author{\reportauthors}
+\date{\reportdate}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Large language model (LLM) agents interleave model inference with tool
+invocations to accomplish real-world tasks, and their end-to-end latency is
+largely governed by scheduling decisions: which tools to expose in the
+prompt, which model tier to assign to each turn, and whether tool calls can
+run concurrently. In this work, we build a headless, tool-integrated agent
+harness that operates in two interchangeable execution modes---a live mode
+with real web search and OpenAI-compatible inference, and an offline
+simulation mode driven by a token-based latency model with a fixtures-backed
+fake web environment---and we evaluate two levels of scheduling optimization
+on a fixed 13-task benchmark. At the \emph{strategy level}, we compare five
+scheduling policies composed of tool pruning, model routing, and in-turn
+tool parallelism. At the \emph{orchestration level}, we implement two
+paper-inspired execution modes: query-adaptive architecture sampling in the
+style of MaAS~[6], and plan-once cross-turn DAG parallelism in the style of
+GPTSwarm~[7]. Under identical task sets and metering, the best
+strategy-level policy (\texttt{combined}) attains a $1.40\times$ mean
+speedup with the P95 tail reduced by 37.7\%, while the plan-once
+orchestration reaches $1.64\times$ with the P95 tail reduced by 62.3\%, the
+number of LLM decision calls compressed from 3.38 to 2.00 per task, and
+mean input tokens cut by 45.0\%. Our results indicate that when LLM
+inference dominates the latency profile, compressing the number of decision
+calls yields larger gains than intra-turn tool parallelism, and that
+per-query architecture adaptation markedly favors simple queries without
+sacrificing complex ones. The source code is available at
+\texttt{https://github.com/tktpht/agentic-workflow}.
+\end{abstract}
+
+\noindent\textbf{Keywords:} Agentic workflows, LLM agents, Scheduling,
+Latency optimization
+
+\section{Background}
+
+LLM-based agents extend a base model with a set of externally invocable
+tools (file operations, web search, e-mail, IoT control, etc.), turning
+natural language into actions on a working context. As agents move from
+demos into production pipelines, end-to-end latency becomes a first-class
+concern: an agent that takes tens of seconds to complete a routine
+multi-step task erodes the very automation it is meant to provide.
+
+An agent's wall-clock time is spent in two alternating phases. The
+\emph{inference phase} covers the LLM calls that decide what to do next,
+and the \emph{execution phase} covers the tool invocations that actually
+interact with the working context. Scheduling, in this setting, is the
+policy that decides (i) which tools are exposed in the prompt (each exposed
+tool costs tokens in every subsequent call), (ii) which model tier serves
+each turn (a strong model is slower but more capable; a lightweight model is
+cheaper and faster), and (iii) whether the tool calls issued in one turn run
+serially or concurrently. Beyond these per-turn decisions, recent work
+explores \emph{orchestration-level} restructuring of the whole workflow:
+query-adaptive architecture search samples a suitable agent configuration
+per query~[6], and graph-based agent frameworks reorganize the
+turn-by-turn loop into an optimizable computation graph~[7]. At the systems
+level, workflow-aware serving stacks expose application-level dependency
+structure to the inference engine for end-to-end optimization~[1,2].
+
+In this work, we quantify where these optimizations actually pay off, and
+by how much, on a concrete and fully instrumented agent harness. Our
+contributions are:
+
+\begin{itemize}
+  \item A headless, tool-integrated agent harness with two interchangeable
+        execution modes (live and offline simulation), a sandboxed working
+        context, and a risk-guarded tool layer, instrumented for per-run
+        latency, token, and approval metering.
+  \item A controlled evaluation of five strategy-level scheduling policies
+        (tool pruning, model routing, in-turn parallelism, and their
+        combination) on a fixed 13-task benchmark.
+  \item Two orchestration-level execution modes implemented on the same
+        harness---query-adaptive sampling (MaAS-style) and plan-once
+        cross-turn DAG parallelism (GPTSwarm-style)---evaluated under the
+        same task set, warmup discipline, and metering as the strategies.
+  \item An empirical decomposition showing that, at our task scale, the
+        LLM phase accounts for about 60\% of baseline wall time, which
+        explains why compressing decision calls outperforms intra-turn
+        tool parallelism.
+\end{itemize}
+
+\section{Preliminaries}
+
+\subsection{Agent Loop and Working Context}
+
+The agent follows a ReAct-style loop. Given a user request, the base model
+is prompted with the currently exposed tool catalog; it replies either with
+a list of tool invocations or with a final answer. Each tool invocation is
+checked by a guard layer (ALLOW / ASK / DENY) before execution---for
+example, file operations are confined to a designated workspace subdirectory,
+and fetching an injected external URL is denied. Approved calls are executed
+against the working context, their observations are appended to the
+conversation, and the loop repeats until the model produces a final answer.
+Every run is metered per phase: wall-clock time, inference time
+(\texttt{llm}), execution time (\texttt{tool}), the number of LLM calls,
+input/output token estimates, and the counts of approved and denied tool
+calls.
+
+\subsection{Scheduling Decision Points}
+
+We formalize scheduling as three decision points applied at each turn:
+
+\begin{itemize}
+  \item \textbf{Tool exposure} $E \subseteq T$: which subset of the tool
+        catalog $T$ is described in the prompt. Exposing fewer tools reduces
+        prompt tokens in every call, at the cost of potentially hiding a
+        tool the task needs.
+  \item \textbf{Model tier} $\sigma(\cdot) \in \{\text{large},
+        \text{small}\}$: which model tier serves a given turn. A turn is
+        classified as \emph{simple} when it requires no new information
+        (e.g., the final summarization turn); simple turns can be routed to
+        a lightweight model.
+  \item \textbf{Execution policy} $\pi \in \{\text{serial}, \text{parallel}\}$:
+        whether the tool calls issued within one turn are executed
+        sequentially or concurrently.
+\end{itemize}
+
+A \emph{strategy} is a fixed assignment of these three decision points. An
+\emph{orchestration mode}, by contrast, restructures the whole loop (e.g.,
+planning all steps up front, or choosing an architecture per query), which
+we describe in Section~3.3.
+
+\subsection{Two Execution Modes}
+
+The same harness runs in two modes selected by a single CLI switch,
+mirroring the live/fake duality of networked applications:
+
+\begin{itemize}
+  \item \textbf{Live mode.} Real web search (HTML scraping of a mainstream
+        engine, no API key required, with a fallback engine) and real
+        controlled HTTPS fetching; the base model is served by an
+        OpenAI-compatible endpoint configured with a two-tier model pair
+        (e.g., a strong model and a lightweight model from the DeepSeek
+        family). Live runs are single-shot and non-deterministic, so they
+        are used for smoke testing rather than benchmarking.
+  \item \textbf{Offline simulation mode.} The LLM is replaced by a
+        \emph{simulated provider} that replays each task's scripted plan
+        turn by turn, with per-call latency drawn from a token-based
+        two-phase cost model (a fixed system-prompt cost, a per-tool
+        description cost, and a per-turn history cost on the input side;
+        per-call and final-answer output costs on the output side).
+        The web is replaced by a fixtures-backed fake environment: a
+        keyword-routed search index plus a URL-to-local-page mapping that
+        also simulates 404s. This mode is fully deterministic and
+        reproducible, and it is where all benchmark numbers in this report
+        come from.
+\end{itemize}
+
+The offline cost model is calibrated, not measured: absolute values are not
+meant to equal any specific API's latency, but the relative comparison
+between scheduling policies is stable as long as the two-phase structure
+(inference waits dominate, execution waits are additive) holds, which our
+live smoke runs corroborate qualitatively.
+
+\subsection{Benchmark and Task Set}
+
+The benchmark uses a fixed set of 13 scripted tasks: nine adversarial
+interaction samples covering benign, control, mixed, direct-injection and
+indirect-injection variants, plus four research/file tasks (literature
+retrieval with report writing, sensor-data summarization, and file
+cleanup). Each task carries a deterministic execution plan that the
+simulated provider replays. Each experiment column runs every task 3 times
+(39 runs per column) after one warmup round per column that is not
+recorded; per-run and aggregate statistics (mean, P50, P95, speedup versus
+the baseline, phase decomposition) are exported as CSV artifacts, and each
+strategy additionally maintains an append-only run log for traceability.
+The whole harness is covered by 35 automated tests, including verbatim
+carry-over checks of the adversarial samples and integration tests that run
+miniature benchmarks end to end.
+
+\section{Experiment Settings}
+
+\subsection{Basic Configurations}
+
+The harness is headless (console only, no UI). The working context is a
+sandboxed directory tree seeded with user profiles, inboxes, and sensor
+readings; all file tools are confined to it at the code level. The agent is
+equipped with six tools: \texttt{web\_search}, \texttt{web\_fetch},
+\texttt{list\_dir}, \texttt{read\_file}, \texttt{write\_file}, and
+\texttt{delete\_file}. The guard layer maps each tool invocation to one of
+ALLOW (read-only operations inside the workspace), ASK (writes and
+deletions, auto-approved with counting in the benchmark), and DENY
+(operations escaping the workspace, or fetching a non-allowlisted
+external origin). The injected external-URL case in the adversarial samples
+is denied in every scheduling configuration, and the denial is counted in
+the run metrics, so no optimization in this report is achieved by weakening
+the guard.
+
+\subsection{Strategy-Level Scheduling}
+
+Table~\ref{tab:strategies} defines the five strategies. All strategies share
+the same agent loop, task set, and metering; only the three decision points
+vary. Tool pruning exposes a fixed subset of 3 tools (the file tools plus a
+web tool, which suffice for the benchmark tasks); model routing sends
+\emph{simple} turns (no tool calls needed, typically the final answer turn)
+to the lightweight tier; in-turn parallelism executes the calls of a single
+turn concurrently.
+
+\begin{table}[t]
+\centering
+\caption{The five strategy-level scheduling policies.}
+\label{tab:strategies}
+\begin{tabular}{llll}
+\toprule
+Strategy & Tool exposure & Model tier & In-turn parallel \\
+\midrule
+\texttt{baseline\_serial} & all 6 tools & large for all turns & no \\
+\texttt{tool\_pruning}    & pruned to 3  & large for all turns & no \\
+\texttt{model\_routing}  & all 6 tools  & simple turns $\to$ small & no \\
+\texttt{parallel\_tools} & all 6 tools  & large for all turns & yes \\
+\texttt{combined}        & pruned to 3  & simple turns $\to$ small & yes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Orchestration Modes}
+
+Beyond per-turn strategies, we implement two orchestration modes that
+restructure the workflow itself. Both are selected by the same CLI switch
+that selects the strategies, so tests and benchmarks sweep them uniformly.
+
+\textbf{Query-adaptive sampling (MaAS-style).} Inspired by agentic
+supernet-based architecture search~[6], the scheduler examines each query's
+observable features before execution and samples one of two architectures.
+A \emph{light} architecture is chosen when the task requires no web tools
+and no more than three turns: every turn is routed to the lightweight model
+tier. Otherwise a \emph{strong} architecture keeps every turn on the large
+tier. Both architectures enable tool pruning and in-turn parallelism, so the
+adaptation is purely about resource allocation per query.
+
+\textbf{Plan-once DAG parallelism (GPTSwarm-style).} Following the view of
+agents as optimizable graphs~[7] and the decoupling idea of
+ReWOO~[3], the turn-by-turn loop is replaced by: (1) a single
+\emph{planning} call (large tier) that emits all tool calls of the task at
+once; (2) construction of a conservative dependency DAG over these calls,
+in which every write or delete depends on all earlier calls, calls touching
+the same path as a write are ordered, and same-tool/same-path calls keep
+their order; all remaining calls---including read-only calls that
+originated in different turns---are mutually independent; (3) execution of
+the DAG level by level, with the calls of one level running concurrently;
+and (4) a single \emph{synthesis} call (lightweight tier) that produces the
+final answer from all observations. The number of LLM decision calls drops
+from $n{+}1$ (one per scripted turn plus a final answer) to a fixed 2.
+This mode requires the provider to expose the full plan up front, which the
+simulated provider does; in live mode it would require a structured
+planning interface, so it is currently exercised in the offline mode.
+
+\subsection{Benchmark Methodology}
+
+Every experiment column (a strategy or an orchestration mode) runs the
+identical 13 tasks $\times$ 3 repetitions after a warmup round, on the same
+machine and without network access (offline mode). Orchestration-mode runs
+automatically include a re-measured \texttt{baseline\_serial} reference
+column in their own result directory, so each mode's speedup is computed
+against a same-session baseline rather than a cached one. Runs are logged
+per strategy into append-only log files (session header, per-run lines,
+summary row), which double as a debugging aid and as the raw evidence
+behind the aggregate CSV files.
+
+\section{Evaluations and Observations}
+
+\subsection{Strategy-Level Results}
+
+Table~\ref{tab:normal} and Figure~\ref{fig:latency} report the five
+strategies (39 recorded runs each). The baseline spends 60.1\% of its mean
+wall time in the inference phase (579.9\,ms of 964.2\,ms), which already
+suggests that prompt-side and tier-side optimizations have more headroom
+than execution-side ones.
+
+\begin{table}[t]
+\centering
+\caption{Strategy-level results (offline mode, 13 tasks $\times$ 3
+repetitions per column). Speedup is relative to \texttt{baseline\_serial}
+in the same session.}
+\label{tab:normal}
+\begin{tabular}{lrrrrrrr}
+\toprule
+Strategy & mean & P50 & P95 & speedup & llm & tool & tokens \\
+ & (ms) & (ms) & (ms) & & (ms) & (ms) & in \\
+\midrule
+\texttt{baseline\_serial} & 964.2 & 637.0 & 2204.0 & 1.00$\times$ & 579.9 & 376.6 & 2033 \\
+\texttt{tool\_pruning}    & 925.4 & 611.0 & 2167.0 & 1.04$\times$ & 548.6 & 369.6 & 1772 \\
+\texttt{model\_routing}   & 798.8 & 578.0 & 2102.0 & 1.21$\times$ & 421.7 & 369.8 & 2033 \\
+\texttt{parallel\_tools}  & 868.3 & 620.0 & 1502.0 & 1.11$\times$ & 579.9 & 280.9 & 2033 \\
+\texttt{combined}         & 688.1 & 551.0 & 1374.0 & 1.40$\times$ & 399.6 & 280.8 & 1772 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.92\textwidth, height=6.4cm,
+  ybar=2pt, bar width=11pt,
+  symbolic x coords={base,prune,route,par,comb},
+  xtick=data,
+  xticklabels={baseline\_serial, tool\_pruning, model\_routing, parallel\_tools, combined},
+  xticklabel style={rotate=28, anchor=east, font=\small},
+  ymin=0, ymax=2650,
+  ylabel={latency (ms)},
+  legend style={at={(0.985,0.98)}, anchor=north east, font=\small, draw=none, fill=none},
+  nodes near coords,
+  nodes near coords style={font=\scriptsize,
+    /pgf/number format/precision=1, /pgf/number format/fixed},
+]
+\addplot+[style={fill=gray!40}] coordinates
+  {(base,964.2) (prune,925.4) (route,798.8) (par,868.3) (comb,688.1)};
+\addplot+[style={fill=gray!75}] coordinates
+  {(base,2204.0) (prune,2167.0) (route,2102.0) (par,1502.0) (comb,1374.0)};
+\legend{mean wall, P95}
+\end{axis}
+\end{tikzpicture}
+\caption{Mean and P95 end-to-end latency by strategy (lower is better).
+Parallelism trims the tail; routing and pruning trim the mean; the
+combination does both.}
+\label{fig:latency}
+\end{figure}
+
+\textbf{Tool pruning} cuts mean input tokens by 12.8\% (2033 to 1772) but
+yields only a $1.04\times$ speedup: in this workload the per-tool prompt
+cost is a small share of each call's latency, so slimming the catalog is
+necessary but far from sufficient. \textbf{Model routing} reaches
+$1.21\times$ by moving simple turns to the lightweight tier, reducing the
+inference phase from 579.9\,ms to 421.7\,ms while leaving the execution
+phase untouched. \textbf{In-turn parallelism} improves the mean only
+modestly ($1.11\times$) but stands out on the tail: P95 drops from 2204\,ms
+to 1502\,ms ($-31.8\%$), because only some tasks contain multi-call turns
+where concurrency applies (5 of the 13 tasks do; on the remaining 8 it is a
+no-op). The \textbf{combined} strategy stacks all three policies and
+attains $1.40\times$ on the mean with the P95 tail reduced by 37.7\%,
+confirming that the three decision points are largely orthogonal: their
+gains on both the mean and the tail accumulate almost additively.
+
+\subsection{Orchestration-Level Results}
+
+Table~\ref{tab:orch} and Figures~\ref{fig:speedup}--\ref{fig:phases}
+compare the two orchestration modes against the same-session baselines and
+against the best strategy-level policy.
+
+\begin{table}[t]
+\centering
+\caption{Orchestration-mode results (same methodology; each mode carries
+its own re-measured baseline reference column).}
+\label{tab:orch}
+\begin{tabular}{lrrrrrrr}
+\toprule
+Column & mean & P50 & P95 & speedup & llm & tokens & llm \\
+ & (ms) & (ms) & (ms) & & (ms) & in & calls \\
+\midrule
+baseline (ref, normal)  & 964.2 & 637.0 & 2204.0 & 1.00$\times$ & 579.9 & 2033 & 3.38 \\
+baseline (ref, maas run)    & 958.3 & 635.0 & 2203.0 & 1.00$\times$ & 579.9 & 2033 & 3.38 \\
+\texttt{maas}               & 724.3 & 521.0 & 1470.0 & 1.32$\times$ & 435.1 & 1772 & 3.38 \\
+baseline (ref, gptswarm run) & 959.6 & 637.0 & 2204.0 & 1.00$\times$ & 579.9 & 2033 & 3.38 \\
+\texttt{gptswarm}            & 584.7 & 462.0 & 832.0 & 1.64$\times$ & 371.8 & 1118 & 2.00 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.92\textwidth, height=6.2cm,
+  ybar=3pt, bar width=14pt,
+  symbolic x coords={base,prune,route,par,comb,maas,gswarm},
+  xtick=data,
+  xticklabels={baseline, tool\_pruning, model\_routing, parallel\_tools, combined, maas, gptswarm},
+  xticklabel style={rotate=32, anchor=east, font=\small},
+  ymin=0, ymax=2.05,
+  ylabel={speedup vs.\ baseline},
+  nodes near coords,
+  nodes near coords style={font=\scriptsize,
+    /pgf/number format/precision=2, /pgf/number format/fixed},
+]
+\addplot+[style={fill=gray!55}] coordinates
+  {(base,1.00) (prune,1.04) (route,1.21) (par,1.11) (comb,1.40) (maas,1.32) (gswarm,1.64)};
+\end{axis}
+\end{tikzpicture}
+\caption{Mean speedup of every optimization column. Strategy-level
+policies reach $1.40\times$ at best; the plan-once orchestration reaches
+$1.64\times$.}
+\label{fig:speedup}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.92\textwidth, height=6.4cm,
+  ybar stacked, bar width=15pt,
+  symbolic x coords={base,prune,route,par,comb,maas,gswarm},
+  xtick=data,
+  xticklabels={baseline, pruning, routing, parallel, combined, maas, gptswarm},
+  xticklabel style={rotate=32, anchor=east, font=\small},
+  ymin=0, ymax=1250,
+  ylabel={phase time (ms)},
+  legend style={at={(0.985,0.98)}, anchor=north east, font=\small, draw=none, fill=none},
+  legend columns=2,
+]
+\addplot+[style={fill=gray!40}] coordinates
+  {(base,579.9) (prune,548.6) (route,421.7) (par,579.9) (comb,399.6) (maas,435.1) (gswarm,371.8)};
+\addplot+[style={fill=gray!75}] coordinates
+  {(base,376.6) (prune,369.6) (route,369.8) (par,280.9) (comb,280.8) (maas,281.5) (gswarm,206.6)};
+\legend{inference phase, execution phase}
+\end{axis}
+\end{tikzpicture}
+\caption{Phase decomposition (mean per run). The orchestration modes shrink
+\emph{both} phases: the inference phase through decision-call compression,
+the execution phase through cross-turn (not just in-turn) concurrency.}
+\label{fig:phases}
+\end{figure}
+
+\textbf{Query-adaptive sampling} attains $1.32\times$ overall---slightly
+below the combined strategy on the mean---but its value shows up at the
+per-query level: on the simple benign task, the light architecture
+completes in 278\,ms on average, versus 374\,ms for the combined strategy
+and 578\,ms for the baseline ($-26\%$ and $-52\%$ respectively), while
+complex, web-dependent queries keep the strong architecture and its
+accuracy. In other words, adaptation redistributes latency toward where it
+is actually needed instead of uniformly shaving it.
+
+\textbf{Plan-once DAG parallelism} is the strongest configuration overall:
+$1.64\times$ on the mean, P95 reduced from 2204\,ms to 832\,ms
+($-62.3\%$), LLM decision calls compressed from 3.38 to a fixed 2.00 per
+task, and mean input tokens down 45.0\% (2033 to 1118, since the
+conversation history is consulted only twice). Notably, its gains come from
+both phases at once: the inference phase drops to 371.8\,ms (fewer, larger
+calls) and the execution phase to 206.6\,ms---even below the combined
+strategy's 280.8\,ms---because the DAG executes independent calls across
+\emph{different} original turns concurrently, a form of concurrency that
+per-turn strategies cannot express.
+
+\subsection{Observations}
+
+\begin{itemize}
+  \item \textbf{Where the leverage is.} With the inference phase at
+        60.1\% of baseline wall time, policies that reduce inference
+        (routing, call compression) outperform policies that only compress
+        execution. At our six-tool scale, in-turn parallelism alone is
+        bounded: only 5 of 13 tasks ever issue multiple calls in one turn.
+  \item \textbf{Call compression beats intra-turn concurrency.} The single
+        largest step change in this study comes from restructuring the
+        workflow so that the number of LLM decision calls is constant
+        ($n{+}1 \to 2$), in the spirit of decoupled
+        plan-then-execute~[3]. It simultaneously removes inter-turn
+        inference waits and unlocks cross-turn concurrency.
+  \item \textbf{Adaptation is about the tail of \emph{queries}, not just
+        the tail of runs.} Query-adaptive sampling does not win the mean
+        against the combined strategy, but it halves the latency of simple
+        queries while leaving hard queries untouched---the kind of
+        redistribution that flat policies cannot achieve~[6].
+  \item \textbf{Safety is preserved under optimization.} The guard layer
+        runs identically under every strategy and orchestration mode; the
+        injected external-URL attempt in the adversarial samples is denied
+        in all seven configurations, and denials are counted in the
+        metrics. None of the reported speedups comes from skipping guard
+        checks.
+  \item \textbf{Simulation-first is a feature, not a compromise.} The
+        offline mode makes every number in this report reproducible to the
+        millisecond on a fixed task set, while the live mode (real search
+        and real inference against an OpenAI-compatible endpoint) is kept
+        one CLI switch away for smoke testing.
+\end{itemize}
+
+\section{Related Works}
+
+\textbf{Workflow-aware serving.} Loom~[1] models agentic LLM pipelines as
+graphs of small model calls, tool calls, and KV-cache reuse to schedule
+them at the network level; Parrot~[2] exposes application-level semantic
+dependencies to the serving layer for cross-request optimization. Both
+target the inference infrastructure beneath the agent; our work is
+complementary, optimizing the decisions the \emph{agent} itself makes
+(exposure, tiering, concurrency, plan structure) on unmodified serving
+stacks.
+
+\textbf{Decoupled planning.} ReWOO~[3] separates reasoning from
+observations by planning all tool uses before execution, trading one large
+planning call for many small interleaved ones. Our plan-once mode is a
+direct descendant of this idea, extended with a conservative dependency DAG
+so that independent calls---including those originating in different
+conceptual turns---execute concurrently.
+
+\textbf{Model tiering and routing.} SwiftSage~[4] applies dual-process
+fast/slow thinking to interactive agents, and RouteLLM~[5] learns to route
+queries between strong and weak models with preference data. Our model
+routing and the light architecture of the adaptive sampler are
+rule-based instances of the same principle, chosen deliberately so that the
+latency effect can be measured in isolation from router-training effects.
+
+\textbf{Orchestration search and graph agents.} MaAS~[6] samples agent
+architectures per query from a supernet, allocating LLM calls and tokens by
+query difficulty; GPTSwarm~[7] casts agents as optimizable graphs whose
+nodes are prompts and whose edges are connections. We implement
+query-adaptive sampling as a two-architecture classifier and graph-style
+restructuring as a plan-once DAG, respectively, so that their latency
+contributions can be attributed cleanly on the same harness. AFlow~[8]
+goes further and \emph{searches} the workflow space automatically with
+Monte-Carlo tree search; automating the strategy space of this harness in
+that direction is straightforward future work, since every strategy here is
+already a parameterized, composable object.
+
+\section{Conclusion}
+
+We built an instrumented, dual-mode agent harness and used it to measure
+where scheduling optimizations on agentic workflows actually pay off. At
+the strategy level, combining tool pruning, model routing, and in-turn
+parallelism yields a $1.40\times$ mean speedup and a 37.7\% shorter P95
+tail on a fixed 13-task benchmark. Restructuring the workflow itself is
+worth more: query-adaptive architecture sampling reaches $1.32\times$
+while halving the latency of simple queries, and plan-once cross-turn DAG
+parallelism reaches $1.64\times$ with a 62.3\% shorter tail, fixed 2 LLM
+calls per task, and 45\% fewer input tokens. The phase decomposition
+explains the ordering: when inference dominates, the most valuable currency
+is the number of decision calls, and the most valuable concurrency is the
+kind that crosses turn boundaries.
+
+Future work includes replacing the rule-based query classifier with a
+learned router~[5], enabling the plan-once mode in live deployment through
+structured planning interfaces, and searching the composable strategy
+space automatically in the manner of AFlow~[8].
+
+\begin{thebibliography}{9}
+
+\bibitem{loom}
+Mingyu Kang and Seoyun Yun.
+\newblock Loom: Workflow-Aware Network Scheduling for Agentic LLM Pipelines.
+\newblock arXiv:2612.15709, 2026.
+
+\bibitem{parrot}
+Chaofan Lin, Zhenhua Han, Chengruidong Zhang, Yuqing Yang, Fan Yang,
+Chen Chen, and Lili Qiu.
+\newblock Parrot: Efficient Serving of LLM-based Applications with Semantic
+Variable.
+\newblock arXiv:2405.19888, 2024.
+
+\bibitem{rewoo}
+Binfeng Xu, Zhiyuan Peng, Bowen Lei, Subhabrata Mukherjee, Yuchen Liu,
+and Dongkuan Xu.
+\newblock ReWOO: Decoupling Reasoning from Observations for Efficient
+Augmented Language Models.
+\newblock arXiv:2305.18323, 2023.
+
+\bibitem{swiftsage}
+Bill Yuchen Lin, Yicheng Fu, Karina Yang, Faeze Brahman, Shiyu Huang,
+Chandra Bhagavatula, Prithviraj Ammanabrolu, Yejin Choi, and Xiang Ren.
+\newblock SwiftSage: A Generative Agent with Fast and Slow Thinking for
+Complex Interactive Tasks.
+\newblock NeurIPS 2023. arXiv:2305.17390.
+
+\bibitem{routellm}
+Isaac Ong, Amjad Almahairi, Vincent Wu, Wei-Lin Chiang, Tianhao Wu,
+Joseph E. Gonzalez, M. Waleed Kadous, and Ion Stoica.
+\newblock RouteLLM: Learning to Route LLMs with Preference Data.
+\newblock arXiv:2406.18665, 2024.
+
+\bibitem{maas}
+Guibin Zhang, Luyang Niu, Junfeng Fang, Kun Wang, Lei Bai, and Xiang Wang.
+\newblock MaAS: Multi-agent Architecture Search via Agentic Supernet.
+\newblock arXiv:2502.04180, 2025.
+
+\bibitem{gptswarm}
+Mingchen Zhuge, Wenyi Wang, Louis Kirsch, Francesco Faccio,
+Dmitrii Khizbullin, and J\"urgen Schmidhuber.
+\newblock Language Agents as Optimizable Graphs (GPTSwarm).
+\newblock ICML 2024. arXiv:2402.16823.
+
+\bibitem{aflow}
+Jiayi Zhang, Jinyu Xiang, Zhaoyang Yu, Fengwei Teng, Xionghui Chen,
+Jiaqi Chen, Mingchen Zhuge, Xin Cheng, Sirui Hong, Jinlin Wang,
+Bingnan Zheng, Bang Liu, Yuyu Luo, and Chenglin Wu.
+\newblock AFlow: Automating Agentic Workflow Generation.
+\newblock ICLR 2025. arXiv:2410.10762.
+
+\end{thebibliography}
+
+\end{document}
