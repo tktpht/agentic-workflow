@@ -1,10 +1,12 @@
-"""工具与假环境测试：-fake 后端路由、工作区工具、校验异常。"""
+"""工具与假环境测试：-fake 后端路由、工作区工具、校验异常、搜索引擎指示。"""
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from harness.errors import ToolError, ToolValidationError
 from harness.fake_backend import FakeWebBackend
@@ -16,6 +18,7 @@ from harness.tools import (
     WebFetchTool,
     WebSearchTool,
     WriteFileTool,
+    _search_engine_chain,
 )
 
 
@@ -84,6 +87,24 @@ class ToolsFakeTest(unittest.TestCase):
             WriteFileTool().run({"path": "a.txt"}, self.ctx)  # 缺 content
         with self.assertRaises(ToolError):
             ReadFileTool().run({"path": "missing.txt"}, self.ctx)
+
+
+class SearchEngineConfigTest(unittest.TestCase):
+    """搜索引擎指示（HARNESS_BENCH_SEARCH_ENGINE，默认 bing）。"""
+
+    def test_engine_chain_default_is_bing(self) -> None:
+        env = {k: v for k, v in os.environ.items()
+               if k != "HARNESS_BENCH_SEARCH_ENGINE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(["bing", "ddg"], _search_engine_chain())
+
+    def test_engine_chain_override_case_insensitive(self) -> None:
+        with mock.patch.dict(os.environ, {"HARNESS_BENCH_SEARCH_ENGINE": " DDG "}):
+            self.assertEqual(["ddg", "bing"], _search_engine_chain())
+
+    def test_engine_chain_invalid_falls_back_to_bing(self) -> None:
+        with mock.patch.dict(os.environ, {"HARNESS_BENCH_SEARCH_ENGINE": "google"}):
+            self.assertEqual(["bing", "ddg"], _search_engine_chain())
 
 
 if __name__ == "__main__":

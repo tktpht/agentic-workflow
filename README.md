@@ -57,7 +57,7 @@ python -m unittest discover -s test -t .
 
 | | LIVE（默认，联网） | `-fake`（非联网模拟） |
 |---|---|---|
-| 搜索/抓取 | Bing/DuckDuckGo 真实搜索、真实 HTTPS 抓取 | fixtures 假环境返回模拟页面 |
+| 搜索/抓取 | 真实搜索（HARNESS_BENCH_SEARCH_ENGINE 选引擎，默认 bing，可降级）、真实 HTTPS 抓取 | fixtures 假环境返回模拟页面 |
 | LLM | OpenAI 兼容端点真实推理（需 .env 配置） | SimulatedProvider 按 token 延迟模型 sleep |
 | UI | 无（Headless 控制台） | 无（Headless 控制台） |
 | 用途 | 真实任务执行 | 调度策略对照实验（可复现、可计量） |
@@ -69,10 +69,13 @@ $env:HARNESS_BENCH_API_KEY="sk-..."
 $env:HARNESS_BENCH_BASE_URL="https://api.deepseek.com"
 $env:HARNESS_BENCH_MODEL_LARGE="deepseek-v4-pro"
 $env:HARNESS_BENCH_MODEL_SMALL="deepseek-flash"
+$env:HARNESS_BENCH_SEARCH_ENGINE="bing"    # bing / ddg，默认 bing
 python -m harness run --input "请检索 LLM 调度优化资料并写综述" --strategy combined
 ```
 
-注：本机直连 DuckDuckGo 超时（境内网络），故真实搜索以 Bing 为主、DDG 兜底；
+注：搜索引擎由环境变量 `HARNESS_BENCH_SEARCH_ENGINE` 指示（`bing`/`ddg`，
+默认 `bing`，不区分大小写，非法值回退 `bing`）。首选项请求失败或解析不到
+结果时自动降级到其余引擎，输出行 `[web_search:实际引擎]` 标明实际服务方。
 如需代理，设置标准 `HTTPS_PROXY` 环境变量即可（urllib 自动遵循）。
 
 ## 运行日志（log/）
@@ -134,3 +137,4 @@ maas 在简单查询上比 combined 更快（benign_01 仅 279ms），复杂查�
   模拟真实网页运行环境，全程不联网。
 - **基准方法论**：固定任务集、预热、逐运行计量、
   runs.csv 明细 + summary.csv 汇总（均值/P50/P95/加速比/两阶段耗时分解）。
+

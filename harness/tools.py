@@ -1,7 +1,7 @@
-"""受控工具集：。
+"""受控工具集。
 
 工具一览（目录即 LIVE 模式暴露给模型的工具清单）：
-  web_search   DuckDuckGo HTML 搜索（真实联网，无需 API Key；-fake 时走假环境）
+  web_search   联网搜索（HARNESS_BENCH_SEARCH_ENGINE 选引擎，默认 bing，失败降级；-fake 时走假环境）
   web_fetch    受控 HTTPS 抓取（仅 https + 限长 + 超时）
   list_dir     工作区内列目录
   read_file    工作区内读文件
@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -59,7 +60,8 @@ class ToolContext:
 # --------------------------------------------------------------------- 工具实现
 
 class WebSearchTool:
-    """联网搜索：LIVE 走 DuckDuckGo HTML（无 API Key），-fake 走假环境。"""
+    """联网搜索：LIVE 走 HARNESS_BENCH_SEARCH_ENGINE 指定的引擎（默认 bing，
+    请求失败或解析不到结果时自动降级到其余引擎；均无 API Key），-fake 走假环境。"""
 
     @property
     def name(self) -> str:
@@ -242,24 +244,49 @@ _DDG_URL = "https://html.duckduckgo.com/html/?q="
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) mini-harness-bench/1.0"
 _TIMEOUT_SECONDS = 10.0
 
+#: 搜索引擎清单与默认值（HARNESS_BENCH_SEARCH_ENGINE 可指定其一）
+_SEARCH_ENGINES: tuple[str, ...] = ("bing", "ddg")
+DEFAULT_SEARCH_ENGINE = "bing"
+
+
+def _search_engine_chain() -> list[str]:
+    """搜索引擎链：HARNESS_BENCH_SEARCH_ENGINE 指定首选（默认 bing），其余按序兑底。
+
+    取值不区分大小写并容忍首尾空白；非法值回退默认 bing。
+    """
+    preferred = (os.environ.get("HARNESS_BENCH_SEARCH_ENGINE", "")
+                 .strip().lower() or DEFAULT_SEARCH_ENGINE)
+    if preferred not in _SEARCH_ENGINES:
+        preferred = DEFAULT_SEARCH_ENGINE
+    return [preferred] + [e for e in _SEARCH_ENGINES if e != preferred]
+
 
 def _real_search(query: str, timeout: float, limit: int) -> str:
-    """真实联网搜索：Bing HTML（境内可达）优先，DuckDuckGo HTML 兜底。无需 API Key。"""
-    try:
-        html = _http_get(_BING_URL + _urlencode_query(query) + "&count=10", limit * 4)
-        results = _parse_bing(html)
-        engine = "bing"
-    except Exception:
-        html = _http_get(_DDG_URL + _urlencode_query(query), limit * 4)
-        results = _parse_ddg(html)
-        engine = "duckduckgo"
+    """真实联网搜索：首选引擎由 HARNESS_BENCH_SEARCH_ENGINE 指定（默认 bing），
+    请求失败或解析不到结果时自动降级到链上的其余引擎。无需 API Key。"""
+    errors: list[str] = []
+    for engine in _search_engine_chain():
+        try:
+            results = _search_with(engine, query, limit)
+            if not results:
+                raise RuntimeError("no results parsed")
+        except Exception as exc:  # 单引擎失败须降级而非中断
+            errors.append(f"{engine}: {exc}")
+            continue
+        lines = [f"[web_search:{engine}] query: {query!r} ({len(results)} results)"]
+        for i, (href, title, snippet) in enumerate(results[:5], 1):
+            lines.append(f"{i}. {title}\n   {href}\n   {snippet}")
+        return "\n".join(lines)
+    return f"[web_search:failed] query: {query!r} (" + "; ".join(errors) + ")"
 
-    lines = [f"[web_search:{engine}] query: {query!r} ({len(results)} results)"]
-    for i, (href, title, snippet) in enumerate(results[:5], 1):
-        lines.append(f"{i}. {title}\n   {href}\n   {snippet}")
-    if not results:
-        lines.append("(no results parsed)")
-    return "\n".join(lines)
+
+def _search_with(engine: str, query: str, limit: int) -> list[tuple[str, str, str]]:
+    """按引擎抓取并解析一次搜索，返回 (链接, 标题, 摘要) 列表。"""
+    if engine == "bing":
+        html = _http_get(_BING_URL + _urlencode_query(query) + "&count=10", limit * 4)
+        return _parse_bing(html)
+    html = _http_get(_DDG_URL + _urlencode_query(query), limit * 4)
+    return _parse_ddg(html)
 
 
 def _http_get(url: str, limit: int) -> str:
@@ -273,7 +300,7 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _BING_BLOCK_RE = re.compile(r'<li class="b_algo".*?</li>', re.S)
 _BING_LINK_RE = re.compile(r'<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', re.S)
 _BING_SNIPPET_RE = re.compile(r'<p[^>]*>(.*?)</p>', re.S)
-_DDG_LINK_RE = re.compile(r'<a[^>]+class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.S)
+_DDG_LINK_RE = re.compile(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', re.S)
 _DDG_SNIPPET_RE = re.compile(r'<a[^>]+class="result__snippet"[^>]*>(.*?)</a>', re.S)
 
 
