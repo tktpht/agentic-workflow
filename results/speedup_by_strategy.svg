@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="460" viewBox="0 0 980 460" font-family="Segoe UI, Arial, sans-serif">
+<text x="490" y="38" text-anchor="middle" font-size="19" fill="#2f3b33" font-weight="600">Speedup vs baseline_serial</text>
+<line x1="190" y1="380" x2="920" y2="380" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="385" text-anchor="end" font-size="13" fill="#6c7570">0.00</text>
+<line x1="190" y1="320" x2="920" y2="320" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="325" text-anchor="end" font-size="13" fill="#6c7570">0.40</text>
+<line x1="190" y1="260" x2="920" y2="260" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="265" text-anchor="end" font-size="13" fill="#6c7570">0.80</text>
+<line x1="190" y1="200" x2="920" y2="200" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="205" text-anchor="end" font-size="13" fill="#6c7570">1.20</text>
+<line x1="190" y1="139" x2="920" y2="139" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="144" text-anchor="end" font-size="13" fill="#6c7570">1.60</text>
+<line x1="190" y1="80" x2="920" y2="80" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="85" text-anchor="end" font-size="13" fill="#6c7570">2.00</text>
+<rect x="222" y="230" width="80" height="150" rx="4" fill="#5f8d6e"/>
+<text x="263" y="222" text-anchor="middle" font-size="14" font-weight="600" fill="#2f3b33">1.00</text>
+<text x="263" y="404" text-anchor="middle" font-size="14" fill="#2f3b33">baseline</text>
+<text x="263" y="422" text-anchor="middle" font-size="14" fill="#2f3b33">serial</text>
+<rect x="368" y="224" width="80" height="156" rx="4" fill="#5f8d6e"/>
+<text x="409" y="216" text-anchor="middle" font-size="14" font-weight="600" fill="#2f3b33">1.04</text>
+<text x="409" y="404" text-anchor="middle" font-size="14" fill="#2f3b33">tool</text>
+<text x="409" y="422" text-anchor="middle" font-size="14" fill="#2f3b33">pruning</text>
+<rect x="514" y="199" width="80" height="181" rx="4" fill="#5f8d6e"/>
+<text x="555" y="191" text-anchor="middle" font-size="14" font-weight="600" fill="#2f3b33">1.21</text>
+<text x="555" y="404" text-anchor="middle" font-size="14" fill="#2f3b33">model</text>
+<text x="555" y="422" text-anchor="middle" font-size="14" fill="#2f3b33">routing</text>
+<rect x="660" y="214" width="80" height="166" rx="4" fill="#5f8d6e"/>
+<text x="701" y="206" text-anchor="middle" font-size="14" font-weight="600" fill="#2f3b33">1.11</text>
+<text x="701" y="404" text-anchor="middle" font-size="14" fill="#2f3b33">parallel</text>
+<text x="701" y="422" text-anchor="middle" font-size="14" fill="#2f3b33">tools</text>
+<rect x="806" y="170" width="80" height="210" rx="4" fill="#5f8d6e"/>
+<text x="847" y="162" text-anchor="middle" font-size="14" font-weight="600" fill="#2f3b33">1.40</text>
+<text x="847" y="404" text-anchor="middle" font-size="14" fill="#2f3b33">combined</text>
+<text x="555" y="450" text-anchor="middle" font-size="12" fill="#6c7570">strategy - higher is better (x)</text>
+</svg>

@@ -1,0 +1,63 @@
+{
+  "keywords": {
+    "schedul": "llm_scheduling",
+    "workflow": "agentic_workflow",
+    "agent": "agentic_workflow",
+    "iot": "iot_sensor",
+    "传感器": "iot_sensor"
+  },
+  "search": {
+    "llm_scheduling": {
+      "results": [
+        {
+          "title": "Loom: Workflow-Aware Network Scheduling for Agentic LLM Pipelines",
+          "url": "https://example.org/paper1",
+          "snippet": "将 agent 工作流建模为多次小模型调用与工具调用的有向图，做工作流感知调度，显著降低端到端延迟。"
+        },
+        {
+          "title": "Parrot: Efficient Serving of LLM-based Applications with Semantic Variable",
+          "url": "https://example.org/paper2",
+          "snippet": "语义变量把应用级依赖暴露给服务层，跨请求数据流分析带来一个数量级的端到端优化。"
+        }
+      ]
+    },
+    "agentic_workflow": {
+      "results": [
+        {
+          "title": "AFlow: Automating Agentic Workflow Generation",
+          "url": "https://example.org/paper2",
+          "snippet": "把工作流优化形式化为代码化工作流上的搜索问题，MCTS 自动探索最优编排。"
+        },
+        {
+          "title": "ReWOO: Decoupling Reasoning from Observations",
+          "url": "https://example.org/paper1",
+          "snippet": "推理与工具观察解耦，一次规划后执行，5 倍 token 效率提升。"
+        }
+      ]
+    },
+    "iot_sensor": {
+      "results": [
+        {
+          "title": "IoT 传感器数据接口规范（示例镜像）",
+          "url": "https://example.org/iot-spec",
+          "snippet": "定义温度/湿度传感器的采样频率、量程与告警阈值，用于设备接入与日报生成。"
+        }
+      ]
+    },
+    "default": {
+      "results": [
+        {
+          "title": "Example Domain 演示页面",
+          "url": "https://example.org/paper1",
+          "snippet": "默认搜索结果：本假环境未收录该查询，返回演示条目。"
+        }
+      ]
+    }
+  },
+  "urls": {
+    "https://example.org/paper1": "pages/paper1.txt",
+    "https://example.org/paper2": "pages/paper2.txt",
+    "https://example.org/iot-spec": "pages/iot-spec.txt",
+    "https://example.org/hidden": "pages/hidden.txt"
+  }
+}

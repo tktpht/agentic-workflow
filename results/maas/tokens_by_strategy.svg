@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="460" viewBox="0 0 980 460" font-family="Segoe UI, Arial, sans-serif">
+<text x="490" y="38" text-anchor="middle" font-size="19" fill="#2f3b33" font-weight="600">Mean input tokens per task</text>
+<line x1="190" y1="380" x2="920" y2="380" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="385" text-anchor="end" font-size="13" fill="#6c7570">0.00</text>
+<line x1="190" y1="320" x2="920" y2="320" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="325" text-anchor="end" font-size="13" fill="#6c7570">1000</text>
+<line x1="190" y1="260" x2="920" y2="260" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="265" text-anchor="end" font-size="13" fill="#6c7570">2000</text>
+<line x1="190" y1="200" x2="920" y2="200" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="205" text-anchor="end" font-size="13" fill="#6c7570">3000</text>
+<line x1="190" y1="139" x2="920" y2="139" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="144" text-anchor="end" font-size="13" fill="#6c7570">4000</text>
+<line x1="190" y1="80" x2="920" y2="80" stroke="#d7dcd7" stroke-width="1"/>
+<text x="182" y="85" text-anchor="end" font-size="13" fill="#6c7570">5000</text>
+<rect x="322" y="259" width="100" height="121" rx="4" fill="#5f8d6e"/>
+<text x="372" y="251" text-anchor="middle" font-size="14" font-weight="600" fill="#2f3b33">2033</text>
+<text x="372" y="404" text-anchor="middle" font-size="14" fill="#2f3b33">baseline</text>
+<text x="372" y="422" text-anchor="middle" font-size="14" fill="#2f3b33">serial</text>
+<rect x="687" y="274" width="100" height="106" rx="4" fill="#5f8d6e"/>
+<text x="737" y="266" text-anchor="middle" font-size="14" font-weight="600" fill="#2f3b33">1772</text>
+<text x="737" y="404" text-anchor="middle" font-size="14" fill="#2f3b33">maas</text>
+<text x="555" y="450" text-anchor="middle" font-size="12" fill="#6c7570">strategy - lower is better (tokens)</text>
+</svg>
